@@ -249,18 +249,38 @@ function openBudgetSources(p = periodKey(), back = openBudgetPopup) {
   const suggested = !Object.keys(prior).length ? S.accounts.find(a => a.name === '零钱通') : null;
   const rows = S.accounts.map((a, i) => {
     const amount = prior[a.id] || (suggested?.id === a.id ? total : 0);
-    return `<div class="item">
-      <label class="row"><strong>${esc(a.name)}</strong><input type="checkbox" data-bsource="${i}" ${amount > 0 ? 'checked' : ''}></label>
-      <div class="muted">扣除安全及专项后 ${money(accFreeBeforeBudget(a))}</div>
-      <label class="field"><span>承担的总预算（元）</span><input type="number" inputmode="decimal" min="0" step="0.01" data-bamount="${i}" value="${amount || ''}" ${amount > 0 ? '' : 'disabled'}></label>
+    return `<div class="bs-card${amount > 0 ? ' bs-selected' : ''}">
+      <label class="bs-account">
+        <span class="bs-avatar" aria-hidden="true">${esc(Array.from(a.name.trim())[0] || '账')}</span>
+        <span class="bs-account-info">
+          <strong class="bs-name">${esc(a.name)}</strong>
+          <span class="bs-available">可用 ${money(accFreeBeforeBudget(a))}（已扣除安全及专项）</span>
+        </span>
+        <input class="bs-check" type="checkbox" data-bsource="${i}" ${amount > 0 ? 'checked' : ''}>
+      </label>
+      <label class="bs-amount">
+        <span class="bs-amount-label">承担预算</span>
+        <span class="bs-amount-box"><span aria-hidden="true">¥</span><input type="number" inputmode="decimal" min="0" step="0.01" data-bamount="${i}" aria-label="${esc(a.name)}承担的总预算（元）" placeholder="0.00" value="${amount || ''}" ${amount > 0 ? '' : 'disabled'}></span>
+      </label>
     </div>`;
   }).join('');
-  openModal(`<div class="row"><button class="ib" type="button" id="budgetSourceBack" aria-label="返回">${svgBack()}</button><h3>预算资金来源</h3>${closeBtn()}</div>
-    <p class="muted">总预算 ${money(total)} · 当前剩余 ${money(budgetReserve(p))}。可选一个或多个账户；剩余预算按设置的金额比例自动分摊，不会实际扣款。</p>
-    ${rows}
-    <div class="row" style="margin:12px 0"><span id="budgetSourceSum" aria-live="polite"></span><button type="button" class="tap" id="budgetSourceSplit">平均分配</button></div>
-    <button type="button" class="btn block" id="budgetSourceSave">保存资金来源</button>
-    <button type="button" class="btn line block" id="budgetSourceClear" style="margin-top:8px">清除分配</button>`);
+  openModal(`<div class="bs-content">
+    <div class="bs-head"><button class="ib" type="button" id="budgetSourceBack" aria-label="返回">${svgBack()}</button><h3>预算资金来源</h3>${closeBtn()}</div>
+    <div class="bs-metrics">
+      <div class="bs-metric"><span>总预算</span><strong>${money(total)}</strong></div>
+      <div class="bs-metric bs-metric-remain"><span>当前剩余</span><strong>${money(budgetReserve(p))}</strong></div>
+    </div>
+    <p class="bs-note">可选一个或多个账户；剩余预算按设置的金额比例自动分摊，不会实际扣款。</p>
+    <div class="bs-section-title">选择资金来源</div>
+    <div class="bs-accounts">${rows || '<p class="bs-note">暂无账户</p>'}</div>
+    </div>
+    <div class="bs-footer">
+      <div class="bs-summary"><span id="budgetSourceSum" aria-live="polite"></span><button type="button" class="bs-split" id="budgetSourceSplit">平均分配</button></div>
+      <div class="bs-progress" aria-hidden="true"><i></i></div>
+      <button type="button" class="bs-save" id="budgetSourceSave">保存资金来源</button>
+      <button type="button" class="bs-clear" id="budgetSourceClear">清除分配</button>
+    </div>`);
+  $('modal').classList.add('bs-modal');
   $('mc').onclick = closeModal;
   $('budgetSourceBack').onclick = back;
   const checks = [...$('modal').querySelectorAll('[data-bsource]')];
@@ -268,7 +288,16 @@ function openBudgetSources(p = periodKey(), back = openBudgetPopup) {
   const selected = () => checks.map((c,i) => c.checked ? i : -1).filter(i => i >= 0);
   const sum = () => selected().reduce((n,i) => n + Math.round(Number(inputs[i].value || 0) * 100), 0);
   const totalCents = Math.round(total * 100);
-  const refresh = () => { $('budgetSourceSum').textContent = '已分配 ' + money(sum()/100) + ' / ' + money(total); };
+  const footer = $('modal').querySelector('.bs-footer');
+  const bar = footer.querySelector('.bs-progress i');
+  const refresh = () => {
+    const allocated = sum();
+    $('budgetSourceSum').textContent = '已分配 ' + money(allocated/100) + ' / ' + money(total);
+    checks.forEach(c => c.closest('.bs-card').classList.toggle('bs-selected', c.checked));
+    footer.classList.toggle('bs-complete', allocated === totalCents);
+    footer.classList.toggle('bs-over', allocated > totalCents);
+    bar.style.width = Math.max(0, Math.min(100, allocated / totalCents * 100)) + '%';
+  };
   checks.forEach((c,i) => c.onchange = () => {
     inputs[i].disabled = !c.checked;
     if (!c.checked) inputs[i].value = '';

@@ -1,7 +1,7 @@
 // 缓存当前 Wallet 的离线页面、图标和脚本。
 const scope = self.registration.scope;
 const cachePrefix = 'sober-wallet-shell:' + scope + ':';
-const CACHE = cachePrefix + 'v21';
+const CACHE = cachePrefix + 'v22';
 const ASSETS = [
   './', './index.html', './manifest.json', './icon-192.png',
   './css/style.css',
