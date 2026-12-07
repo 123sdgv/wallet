@@ -33,7 +33,7 @@ const DEFAULT_TAGS = () => [
  *   转账 { type:'transfer', amount, accountId(转出), toAccountId(转入), date }
  *   noBudget: true 表示「预算外」：照常扣余额、算进当月支出，但不占预算、不算进日均
  * plans:    消费计划 [{ id, item, amount, tagId, accountId, date, note, inBudget }]
- * budgets:  { '2026-11': { total, set, tagLimits: { 标签id: 金额 } } }
+ * budgets:  { '2026-11': { total, set, tagLimits: { 标签id: 金额 }, accAlloc?: { 账户id: 原始预算金额 } } }
  * safeAlloc: { 账户id: 金额 }                           每个账户里锁住的安全余额
  * goals:    专项储蓄 [{ id, name, target, saved, log: [{ id, acc, amt, ts }] }]
  * memos:    资金备忘，纯文字 [{ id, text, ts }]。不影响任何金额

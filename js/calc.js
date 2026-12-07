@@ -22,11 +22,13 @@ function syncGoal(g) {
   g.saved = r2(g.log.reduce((s, x) => s + Number(x.amt), 0));
 }
 
-// 某个账户扣掉安全余额和专项之后还能自由安排的钱
-function accFree(a) { return r2(Number(a.balance || 0) - safeAllocOn(a.id) - goalsOn(a.id)); }
+// 预算预留不改变真实余额。已经入账的预算内消费不再重复扣除。
+function accFreeBeforeBudget(a) { return r2(Number(a.balance || 0) - safeAllocOn(a.id) - goalsOn(a.id)); }
+function accFree(a) { return r2(accFreeBeforeBudget(a) - budgetReserveOn(a.id)); }
 function totalAssets() { return S.accounts.reduce((a, b) => a + Number(b.balance || 0), 0); }
 function savings() { return S.goals.reduce((a, b) => a + Number(b.saved || 0), 0); }
-function free() { return r2(totalAssets() - Number(S.settings.safe || 0) - savings()); }
+function freeBeforeBudget() { return r2(totalAssets() - Number(S.settings.safe || 0) - savings()); }
+function free() { return r2(freeBeforeBudget() - budgetReserve()); }
 
 // ---------- 流水 ----------
 const isRefund = t => t.type === 'expense' && Number(t.amount) < 0;
@@ -66,7 +68,7 @@ function budget(p = periodKey()) {
 
 // 本月上限：现在可安排的钱 + 本月已花（也就是这个月一共能花的钱）
 function budgetCap(p = periodKey()) {
-  return Math.max(0, r2(free() + spentTotal(p)));
+  return Math.max(0, r2(freeBeforeBudget() + spentTotal(p)));
 }
 
 // 本月已花（只算预算内）
@@ -88,6 +90,37 @@ function offBudgetTotal(p = periodKey()) {
 function remain(p = periodKey()) {
   const b = budget(p);
   return b.set ? Number(b.total) - spentTotal(p) : null;
+}
+
+// ---------- 预算资金来源 ----------
+// accAlloc 保存各账户承担的原始预算金额；预算调整或消费后，按原比例分摊实际预留。
+// 金额在整数分上分配，保证各账户合计与剩余预算完全一致。
+function budgetReserve(p = periodKey()) {
+  return Math.max(0, r2(remain(p) ?? 0));
+}
+function budgetSourceShares(amount, p = periodKey()) {
+  const alloc = budget(p).accAlloc || {};
+  const entries = S.accounts.map(a => [a.id, Math.round(Number(alloc[a.id] || 0) * 100)])
+    .filter(([, n]) => Number.isSafeInteger(n) && n > 0);
+  const total = entries.reduce((s, [, n]) => s + n, 0);
+  const cents = Math.max(0, Math.round(amount * 100));
+  if (!total) return {};
+  let remaining = cents;
+  const rows = entries.map(([id, weight]) => {
+    const exact = cents * weight / total;
+    const n = Math.floor(exact);
+    remaining -= n;
+    return { id, n, frac: exact - n };
+  });
+  rows.sort((a, b) => b.frac - a.frac || a.id.localeCompare(b.id));
+  for (let i = 0; i < remaining; i++) rows[i % rows.length].n++;
+  return Object.fromEntries(rows.map(x => [x.id, x.n / 100]));
+}
+function budgetReserveOn(id, p = periodKey()) {
+  return budgetSourceShares(budgetReserve(p), p)[id] || 0;
+}
+function budgetUnassigned(p = periodKey()) {
+  return r2(budgetReserve(p) - Object.values(budgetSourceShares(budgetReserve(p), p)).reduce((s, n) => s + n, 0));
 }
 
 // ---------- 月度 / 年度总结 ----------

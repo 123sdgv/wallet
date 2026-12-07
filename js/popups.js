@@ -15,8 +15,10 @@ function accChips(a) {
   const sf = safeAllocOn(a.id);
   const gs = goalsOn(a.id);
   const fr = accFree(a);
+  const br = budgetReserveOn(a.id);
   return (sf > 0 ? chip('安全 ' + money(sf), '#ecfeff', '#0e7490') : '')
     + (gs > 0 ? chip('专项 ' + money(gs), '#f5f3ff', '#6d28d9') : '')
+    + (br > 0 ? chip('预算 ' + money(br), '#ecfdf5', '#0f766e') : '')
     + chip('可安排 ' + money(fr), fr < 0 ? '#fef2f2' : '#ecfdf5', fr < 0 ? '#b91c1c' : '#047857');
 }
 
@@ -93,6 +95,8 @@ function openAssetsPopup() {
     if (!confirm('确定删除这个账户吗？相关流水会显示未知账户，它的安全余额分配和专项存入记录也会清掉。')) return;
     S.accounts = S.accounts.filter(a => a.id !== id);
     if (S.safeAlloc) delete S.safeAlloc[id];
+    // 保留历史月份分配，当前月移除已不存在的资金来源。
+    if (budget().accAlloc) delete budget().accAlloc[id];
     S.settings.safe = r2(allocSum(S.safeAlloc));
     S.goals.forEach(g => { g.log = (g.log || []).filter(x => x.acc !== id); syncGoal(g); });
     redo();
@@ -105,18 +109,25 @@ function openFreePopup() {
     const sf = safeAllocOn(a.id);
     const gs = goalsOn(a.id);
     const fr = accFree(a);
+    const br = budgetReserveOn(a.id);
     return `<div class="item">
       <div class="row"><strong>${esc(a.name)}</strong><b style="font-variant-numeric:tabular-nums;${fr < 0 ? 'color:var(--danger)' : ''}">${money(fr)}</b></div>
       <div>
         ${chip('余额 ' + money(a.balance), '#f3f4f6', '#6b7280')}
         ${sf > 0 ? chip('安全 ' + money(sf), '#ecfeff', '#0e7490') : ''}
         ${gs > 0 ? chip('专项 ' + money(gs), '#f5f3ff', '#6d28d9') : ''}
+        ${br > 0 ? chip('预算 ' + money(br), '#ecfdf5', '#0f766e') : ''}
         ${fr < 0 ? chip('占用超过余额', '#fef2f2', '#b91c1c') : ''}
       </div>
     </div>`;
   }).join('');
-  openModal(`<div class="row"><h3>当前可安排 ${money(free())}</h3>${closeBtn()}</div><div>${rows}</div>`);
+  const unassigned = budgetUnassigned();
+  openModal(`<div class="row"><h3>当前可安排 ${money(free())}</h3>${closeBtn()}</div>
+    <div class="muted">扣除安全余额、专项储蓄及本月剩余预算 ${money(budgetReserve())}</div>
+    <div>${rows}</div>
+    ${unassigned > 0 ? `<button type="button" class="list-btn" id="freeBudgetSources"><span>预算尚未分配账户</span><b>-${money(unassigned)} ›</b></button>` : ''}`);
   $('mc').onclick = closeModal;
+  if ($('freeBudgetSources')) $('freeBudgetSources').onclick = () => openBudgetSources(periodKey(), openFreePopup);
 }
 
 // ---------- 安全余额：直接在各账户上改，总数自动汇总 ----------
@@ -157,11 +168,12 @@ function openBudgetPopup() {
   const cap = budgetCap(p);
   const over = b.set && used > tot;
 
-  // 本月总预算 = 各标签预算加起来，这里只看、不能改
+  // 总额仍由标签预算决定；点击金额仅设置资金来源。
   const pct = Math.min(100, Math.max(0, used / Math.max(tot, 0.01) * 100));
   const barCls = used > tot ? 'danger' : used >= tot * 0.85 ? 'warn' : '';
   const head = `<div class="list-btn" style="display:block">
-    <div class="row"><strong>本月总预算</strong><b style="color:var(--text);font-size:17px">${b.set ? money(tot) : '未设置'}</b></div>
+    <div class="row"><strong>本月总预算</strong><button type="button" class="bal" id="budgetSources" style="color:var(--text);font-size:17px" aria-label="设置预算资金来源">${b.set ? money(tot) : '未设置'} ›</button></div>
+    <div class="muted" style="margin-top:4px">${Object.keys(budgetSourceShares(tot,p)).length ? '资金来源：' + S.accounts.filter(a => budgetSourceShares(tot,p)[a.id] > 0).map(a => esc(a.name)).join('、') : '点击金额设置资金来源'}</div>
     ${b.set ? `<div class="progress"><i class="${barCls}" style="width:${pct}%"></i></div>` : ''}
     <div class="muted" style="margin-top:6px">已花 ${money(used)}${over ? ' · 超 ' + money(used - tot) : ''} · 上限 ${money(cap)}</div>
   </div>`;
@@ -195,6 +207,7 @@ function openBudgetPopup() {
     <div class="pgdots">${S.tags.map((t, i) => `<i class="pgdot${i ? '' : ' on'}"></i>`).join('')}</div>`);
   $('mc').onclick = closeModal;
 
+  $('budgetSources').onclick = () => openBudgetSources(p, openBudgetPopup);
   const pager = $('rpager');
   const dots = document.querySelectorAll('.pgdot');
   const pageIndex = () => Math.round(pager.scrollLeft / (pager.clientWidth || 1));
@@ -225,6 +238,65 @@ function openBudgetPopup() {
       },
     });
   });
+}
+
+// ---------- 预算资金来源（可多选，按金额分摊） ----------
+function openBudgetSources(p = periodKey(), back = openBudgetPopup) {
+  const b = budget(p);
+  if (!b.set) { toast('请先设置分类预算'); return; }
+  const total = r2(b.total);
+  const prior = budgetSourceShares(total, p);
+  const suggested = !Object.keys(prior).length ? S.accounts.find(a => a.name === '零钱通') : null;
+  const rows = S.accounts.map((a, i) => {
+    const amount = prior[a.id] || (suggested?.id === a.id ? total : 0);
+    return `<div class="item">
+      <label class="row"><strong>${esc(a.name)}</strong><input type="checkbox" data-bsource="${i}" ${amount > 0 ? 'checked' : ''}></label>
+      <div class="muted">扣除安全及专项后 ${money(accFreeBeforeBudget(a))}</div>
+      <label class="field"><span>承担的总预算（元）</span><input type="number" inputmode="decimal" min="0" step="0.01" data-bamount="${i}" value="${amount || ''}" ${amount > 0 ? '' : 'disabled'}></label>
+    </div>`;
+  }).join('');
+  openModal(`<div class="row"><button class="ib" type="button" id="budgetSourceBack" aria-label="返回">${svgBack()}</button><h3>预算资金来源</h3>${closeBtn()}</div>
+    <p class="muted">总预算 ${money(total)} · 当前剩余 ${money(budgetReserve(p))}。可选一个或多个账户；剩余预算按设置的金额比例自动分摊，不会实际扣款。</p>
+    ${rows}
+    <div class="row" style="margin:12px 0"><span id="budgetSourceSum" aria-live="polite"></span><button type="button" class="tap" id="budgetSourceSplit">平均分配</button></div>
+    <button type="button" class="btn block" id="budgetSourceSave">保存资金来源</button>
+    <button type="button" class="btn line block" id="budgetSourceClear" style="margin-top:8px">清除分配</button>`);
+  $('mc').onclick = closeModal;
+  $('budgetSourceBack').onclick = back;
+  const checks = [...$('modal').querySelectorAll('[data-bsource]')];
+  const inputs = [...$('modal').querySelectorAll('[data-bamount]')];
+  const selected = () => checks.map((c,i) => c.checked ? i : -1).filter(i => i >= 0);
+  const sum = () => selected().reduce((n,i) => n + Math.round(Number(inputs[i].value || 0) * 100), 0);
+  const totalCents = Math.round(total * 100);
+  const refresh = () => { $('budgetSourceSum').textContent = '已分配 ' + money(sum()/100) + ' / ' + money(total); };
+  checks.forEach((c,i) => c.onchange = () => {
+    inputs[i].disabled = !c.checked;
+    if (!c.checked) inputs[i].value = '';
+    const ids = selected();
+    if (ids.length === 1) inputs[ids[0]].value = total;
+    refresh();
+  });
+  inputs.forEach(input => input.oninput = refresh);
+  $('budgetSourceSplit').onclick = () => {
+    const ids = selected();
+    if (!ids.length) return toast('请先选择账户');
+    const each = Math.floor(totalCents / ids.length);
+    ids.forEach((i,k) => inputs[i].value = (each + (k < totalCents % ids.length ? 1 : 0))/100);
+    refresh();
+  };
+  const finish = () => { save(); render(); back(); };
+  $('budgetSourceSave').onclick = () => {
+    const ids = selected();
+    if (!ids.length) return toast('请至少选择一个账户');
+    if (ids.length === 1) inputs[ids[0]].value = total;
+    if (ids.some(i => !Number.isFinite(Number(inputs[i].value)) || Number(inputs[i].value) <= 0 || Math.abs(Number(inputs[i].value)*100 - Math.round(Number(inputs[i].value)*100)) > 0.00001))
+      return toast('请输入有效金额（最多两位小数）');
+    if (sum() !== totalCents) return toast('分配金额合计必须等于总预算');
+    b.accAlloc = Object.fromEntries(ids.map(i => [S.accounts[i].id, r2(inputs[i].value)]));
+    finish();
+  };
+  $('budgetSourceClear').onclick = () => { delete b.accAlloc; finish(); };
+  refresh();
 }
 
 // ---------- 专项储蓄 ----------
