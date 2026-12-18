@@ -1,7 +1,24 @@
 import { openingLedger } from '../opening-ledger.js';
+import { reconcileWallet } from '../../js/reconcile.mjs';
 
 const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const finance = state => openingLedger(state).ledger;
+function reviewReason(ledger,error) {
+  const details = {
+    invalid_identifier:'记录编号格式异常',
+    unrecognized_financial_field:'存在暂不支持的字段',
+    invalid_color:'标签颜色格式异常',
+    invalid_allocations:'预算或安全余额分配格式异常',
+    invalid_allocation:'预算或安全余额分配格式异常',
+  };
+  let reason=details[error.message];
+  try {
+    reason ||= reconcileWallet(ledger).issues[0];
+  } catch(e) {
+    if (/^[\u4e00-\u9fff]/.test(e.message)) reason=e.message;
+  }
+  return (reason||'本机数据需要核对')+'。待同步内容仍保存在本机，请先导出备份。';
+}
 export function initialFull(defaults) {
   const ledger=defaults();
   return {format:1,ledger,base:finance(ledger),revision:null,dirty:false,flight:null,conflict:null,lastSync:null};
@@ -27,13 +44,18 @@ export async function exchangeFull({read,persist,pull,post}) {
         if (!remote.ledger) throw Error('无法取得云端版本。');
         persist({...read(),flight:null,conflict:remote}); return;
       }
+      if (res.error==='ledger_too_large' || res.error==='ledger_needs_review') {
+        // A definite rejection has no receipt. Rebuild only if the user fixes the snapshot.
+        if (book.flight?.operation_id===flight.operation_id) persist({...book,flight:null});
+        throw Error(res.error==='ledger_too_large'?'账本超过同步容量，请先导出本机备份。':'云端要求核对本机数据，请先导出备份。');
+      }
       if (res.error || res.receipt_revision!==flight.expected_revision+1) throw Error('云端未接收本次修改，已保留本机版本。');
       const next={...book,base:flight.ledger,revision:res.receipt_revision,flight:null,lastSync:Date.now()};
       persist(editFull(next,book.ledger));
       continue;
     }
     const remote=await pull(book.revision);
-    if (remote.error || !Number.isSafeInteger(remote.revision)) throw Error('测试账本尚未就绪。');
+    if (remote.error || !Number.isSafeInteger(remote.revision)) throw Error('云端账本尚未就绪，本机数据已保留。');
     book=read();
     if (book.bulkReview) return;
     if (remote.ledger) {
@@ -43,7 +65,7 @@ export async function exchangeFull({read,persist,pull,post}) {
     }
     if (!book.dirty) { persist({...book,lastSync:Date.now()}); return; }
     let draft;
-    try {draft=finance(book.ledger);} catch {throw Error('本机数据需要核对，待同步内容仍保存在本机。');}
+    try {draft=finance(book.ledger);} catch (e) {throw Error(reviewReason(book.ledger,e));}
     persist({...book,flight:{operation_id:crypto.randomUUID(),expected_revision:book.revision,ledger:draft}});
   }
 }

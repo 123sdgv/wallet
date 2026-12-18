@@ -21,9 +21,16 @@ test('production grants survive refresh, retain scopes and stop on revocation', 
   assert.ok(metadata.grant_types_supported.includes('refresh_token'));
   const resource=await (await req('/.well-known/oauth-protected-resource/mcp')).json();
   assert.ok(resource.scopes_supported.includes('wallet:ledger:write'));
-  for (const phone of [true,false]) {
+  for (const suffix of ['', '/mcp']) {
+    const r=await (await req('/.well-known/oauth-protected-resource'+suffix)).json();
+    assert.ok(r.scopes_supported.includes('offline_access'));
+    assert.ok(!r.scopes_supported.includes('wallet:device:sync'));
+  }
+  for (const mode of ['phone','chatgpt','legacy']) {
+    const phone=mode==='phone';
     const callback=phone?pagesOrigin+'/wallet/connect.html':'https://chatgpt.com/connector_platform_oauth_redirect';
-    const scope=phone?'wallet:read wallet:ledger:read wallet:device:sync':'wallet:read wallet:ledger:read offline_access';
+    const scope=phone?'wallet:read wallet:ledger:read wallet:device:sync':
+      'wallet:read wallet:ledger:read'+(mode==='chatgpt'?' offline_access':'');
     const reg=await req('/oauth/register',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({redirect_uris:[callback],grant_types:['authorization_code','refresh_token'],token_endpoint_auth_method:'none'})});
     assert.equal(reg.status,201);
