@@ -31,6 +31,20 @@ export function editFull(book,next) {
   return {...book,ledger,dirty};
 }
 const adopt = (book,ledger) => ({...ledger,ui:book.ledger.ui});
+// Compare snapshots on the device. A matching row count alone cannot prove equality.
+export function compareFull(book) {
+  const local=finance(book.ledger), remote=finance(book.conflict.ledger);
+  const map=rows=>new Map(rows.map(row=>[row.id,row]));
+  const l=map(local.txs),r=map(remote.txs);
+  const date=rows=>rows.reduce((max,t)=>t.date>max?t.date:max,'')||'无';
+  const changed=[...l].filter(([id,t])=>r.has(id)&&!equal(t,r.get(id))).length;
+  const only=(a,b)=>[...a.keys()].filter(id=>!b.has(id)).length;
+  const fields={accounts:'账户或余额',budgets:'预算',settings:'设置',safeAlloc:'安全余额分配',
+    tags:'标签',goals:'专项储蓄',plans:'消费计划',memos:'备忘'};
+  const differences=Object.entries(fields).filter(([k])=>!equal(local[k],remote[k])).map(([,name])=>name);
+  return {localCount:l.size,remoteCount:r.size,localDate:date(local.txs),remoteDate:date(remote.txs),
+    localOnly:only(l,r),remoteOnly:only(r,l),changed,differences};
+}
 export async function exchangeFull({read,persist,pull,post}) {
   for (let pass=0; pass<5; pass++) {
     let book=read();
@@ -60,7 +74,13 @@ export async function exchangeFull({read,persist,pull,post}) {
     if (book.bulkReview) return;
     if (remote.ledger) {
       const different=!equal(book.base,remote.ledger);
-      if (book.dirty && different) { persist({...book,conflict:remote}); return; }
+      if (book.dirty && different) {
+        let same=false;
+        try { same=equal(finance(book.ledger),finance(remote.ledger)); } catch {}
+        if(!same){persist({...book,conflict:remote});return;}
+        persist({...book,dirty:false,base:finance(book.ledger),revision:remote.revision,lastSync:Date.now()});
+        return;
+      }
       book={...book,base:remote.ledger,ledger:book.dirty?book.ledger:adopt(book,remote.ledger),revision:remote.revision};
     }
     if (!book.dirty) { persist({...book,lastSync:Date.now()}); return; }

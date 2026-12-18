@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {initialFull,editFull,exchangeFull} from '../phone/full-state.js';
+import {initialFull,editFull,exchangeFull,compareFull,resolveFull} from '../phone/full-state.js';
 
 const fixture=()=>({accounts:[{id:'a',balance:25}],settings:{safe:0},safeAlloc:{},tags:[],memos:[],plans:[],goals:[],txs:[],budgets:{},ui:{}});
 function pending() {
@@ -87,7 +87,7 @@ test('sync status distinguishes confirmed dates, pending edits, offline and expo
   store.set('wallet.pages.until','long');
   const buttons={resync:{},'export-current':{}};
   const ctx=vm.createContext({
-    KEY,editFull,exchangeFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
+    KEY,editFull,exchangeFull,compareFull,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
     navigator:{onLine:true,locks:{request:(_,fn)=>fn()}},
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
     document:{getElementById:()=>null,addEventListener(){}},addEventListener(){},
@@ -111,4 +111,63 @@ test('sync status distinguishes confirmed dates, pending edits, offline and expo
   assert.match(app.panel(''),/当前离线/);
   await buttons['export-current'].onclick();
   assert.deepEqual(JSON.parse(await exported.text()),ledger);
+});
+
+test('conflict compares identifiers, edits, dates and non-transaction differences without changing either snapshot',()=>{
+  const book={...initialFull(fixture),revision:4};
+  const tx={id:'t',date:'2026-05-01',amount:1,type:'expense',accountId:'a'};
+  book.ledger.txs=[tx,{...tx,id:'local',date:'2026-05-04'}];
+  const remote=fixture();
+  remote.txs=[{...tx,amount:2},{...tx,id:'cloud'},{...tx,id:'old'}];
+  remote.accounts[0].balance=33;
+  book.conflict={revision:5,ledger:remote};
+  const before=structuredClone(book);
+  assert.deepEqual(compareFull(book),{localCount:2,remoteCount:3,localDate:'2026-05-04',remoteDate:'2026-05-01',
+    localOnly:1,remoteOnly:2,changed:1,differences:['账户或余额']});
+  assert.deepEqual(book,before);
+});
+test('identical edits on both sides advance revision without posting or blocking',async()=>{
+  let book={...initialFull(fixture),revision:5};
+  book=editFull(book,{...book.ledger,memos:[{id:'same',text:'same'}]});
+  await exchangeFull({read:()=>book,persist:next=>book=next,pull:async()=>({revision:6,ledger:structuredClone(book.ledger)}),post:()=>assert.fail()});
+  assert.equal(book.revision,6);
+  assert.equal(book.dirty,false);
+  assert.equal(book.conflict,null);
+});
+
+test('stale conflict is refreshed before allowing a choice, and cancel keeps both versions',async()=>{
+  const raw=await readFile(new URL('../../js/pages-sync.mjs',import.meta.url),'utf8');
+  const KEY='wallet',meta='wallet.pages.sync.v1',store=new Map();
+  const ledger=fixture(),remote=fixture();
+  ledger.txs.push({id:'local',type:'expense',amount:1,accountId:'a',date:'2026-05-07'});
+  const {ledger:ignored,...state}=initialFull(fixture);
+  store.set(KEY,JSON.stringify(ledger));
+  store.set(meta,JSON.stringify({...state,revision:4,conflict:{revision:5,ledger:remote}}));
+  store.set('wallet.pages.until','long');
+  remote.txs.push({id:'cloud',type:'expense',amount:1,accountId:'a',date:'2026-05-03'});
+  const buttons={resync:{},'use-cloud':{},'use-local':{}};
+  let confirms=0,consent=false;
+  const ctx=vm.createContext({
+    KEY,editFull,exchangeFull,compareFull,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
+    navigator:{onLine:true,locks:{request:(_,fn)=>fn()}},
+    localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
+    document:{getElementById:()=>null,addEventListener(){}},addEventListener(){},
+    setTimeout(){},setInterval(){},clearTimeout(){},$:k=>buttons[k],
+    phone:async(path,body)=>{assert.equal(body,undefined);return {revision:6,ledger:remote}},
+    confirm:()=>{confirms++;return consent}
+  });
+  vm.runInContext(raw.slice(raw.indexOf('function install()'))+'\ninstall();',ctx);
+  ctx.walletPages.bind();
+  await buttons['use-cloud'].onclick();
+  assert.equal(confirms,0);
+  assert.match(ctx.walletPages.panel(''),/仅本机 1 笔，仅云端 1 笔/);
+  await buttons['use-cloud'].onclick();
+  assert.equal(confirms,1);
+  assert.deepEqual(JSON.parse(store.get(KEY)),ledger);
+  assert.equal(JSON.parse(store.get(meta)).conflict.revision,6);
+  consent=true;
+  await buttons['use-local'].onclick();
+  assert.deepEqual(JSON.parse(store.get(KEY)),ledger);
+  assert.deepEqual(JSON.parse(store.get('wallet.pages.before-sync')),remote);
+  assert.equal(JSON.parse(store.get(meta)).conflict,null);
 });
