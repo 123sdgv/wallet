@@ -1,5 +1,5 @@
 import {prepareOpening} from '../mcp-dev/opening-ledger.js';
-import {initialFull,editFull,exchangeFull,resolveFull,compareFull} from '../mcp-dev/phone/full-state.js';
+import {initialFull,editFull,exchangeFull,resolveFull,compareFull,previewExpenseMerge} from '../mcp-dev/phone/full-state.js';
 import {connectDevice,revokeDevice,phone} from './device-auth.mjs';
 
 if (location.origin==='https://123sdgv.github.io' && location.pathname.startsWith('/wallet/') && !globalThis.walletSandbox) install();
@@ -67,6 +67,11 @@ function install() {
       reconcileTabs();
       const book=read();
       if(!book.conflict||book.bulkReview||localStorage.getItem(revokeKey))return;
+      const originalMeta=localStorage.getItem(metaKey);
+      function checkCurrent() {
+        if(localStorage.getItem(KEY)!==lastRaw || localStorage.getItem(metaKey)!==originalMeta ||
+            localStorage.getItem(revokeKey))throw Error('本机账本有变化，请重新核对，未覆盖任何一方');
+      }
       const updated=remote.revision!==book.conflict.revision;
       book.conflict=remote;
       const summary=conflictText(book);
@@ -75,9 +80,24 @@ function install() {
         message=updated?'云端有新版本，请重新核对差异':'已核对两个版本，尚未覆盖任何一方';
         return;
       }
+      if(useLocal==='merge') {
+        const preview=previewExpenseMerge(book);
+        if(!preview)throw Error('两边账本已变化，请重新核对，未执行合并');
+        const {tx,change,merged}=preview;
+        const explanation=['保留本机账本，并补入云端这笔支出？',tx.date+'  '+money(tx.amount),
+          change.name+' 余额从 '+money(change.before)+' 变为 '+money(change.after),
+          '确认没有重复记账、没有手动扣过这笔钱后再继续。合并结果会同步到云端。'].join('\n');
+        if(!confirm(explanation))return;
+        checkCurrent();
+        const next=resolveFull(editFull(book,merged),true);
+        localStorage.setItem(backupKey,JSON.stringify(book.ledger));
+        next.lastSync=null;
+        persist(next);message='';schedule();return;
+      }
       const warning=useLocal?'以本机账本覆盖云端？仅云端存在的内容会从当前账本移除。':
         '以云端账本覆盖本机？仅本机存在的内容会从当前账本移除。';
       if(!confirm(summary+'\n\n'+warning+'请确认已导出备份。'))return;
+      checkCurrent();
       const next=resolveFull(book,useLocal);
       localStorage.setItem(backupKey,JSON.stringify(next.recovery.ledger));
       next.lastSync=null;
@@ -126,9 +146,14 @@ function install() {
       const last=m?.lastSync ? '上次成功同步 '+new Date(m.lastSync).toLocaleString('zh-CN',{hour12:false}) : '尚无成功同步记录';
       const version=Number.isSafeInteger(m?.revision)?' · 版本 '+m.revision:'';
       const latest=m?.base?.txs?.reduce((day,tx)=>tx.date>day?tx.date:day,'');
-      let comparison='';
+      let comparison='',mergeLabel='';
       if(m?.conflict) {
-        try { comparison=conflictText(read()); }
+        try {
+          const book=read();
+          comparison=conflictText(book);
+          const preview=previewExpenseMerge(book);
+          if(preview)mergeLabel='核对并合并云端的 1 笔支出';
+        }
         catch { comparison='暂时无法比较，请导出本机账本核对。'; }
       }
       const button=(id,label)=>'<button type="button" class="list-btn" id="'+id+'">'+label+'</button>';
@@ -141,7 +166,8 @@ function install() {
         (until&&!pending&&!m?button('import-ledger','核对并连接正式账本'):'')+(m&&until?button('resync',m.conflict?'重新核对两个版本':'立即同步'):'')+
         (m?.bulkReview?button('allow-bulk','确认同步本机恢复或清理结果'):'')+
         button('export-current','导出当前本机账本')+
-        (m?.conflict?button('export-cloud','导出上方云端版本')+button('use-local','用本机版本覆盖云端')+button('use-cloud','用云端版本覆盖本机'):'')+
+        (m?.conflict?button('export-cloud','导出上方云端版本')+(mergeLabel?button('merge-expense',mergeLabel):'')+
+          button('use-local','用本机版本覆盖云端')+button('use-cloud','用云端版本覆盖本机'):'')+
         (localStorage.getItem(backupKey)?button('recovery','导出之前保留的副本'):'')+'</div></section>';
     },
     bind(){
@@ -150,6 +176,7 @@ function install() {
       on('import-ledger',activate);on('resync',()=>meta()?.conflict?reviewConflict():run());
       on('allow-bulk',()=>{if(confirm('确认将本机清理或恢复后的账本同步到云端？')){update({...meta(),bulkReview:false});schedule();}refresh();});
       for(const [id,useLocal] of [['use-local',true],['use-cloud',false]])on(id,()=>reviewConflict(useLocal));
+      on('merge-expense',()=>reviewConflict('merge'));
       on('export-cloud',()=>{
         const remote=meta()?.conflict;
         if(remote?.ledger)return saveFile('Wallet-云端版本-'+remote.revision+'.json',new Blob([JSON.stringify(remote.ledger)],{type:'application/json'}));

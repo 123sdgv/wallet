@@ -45,6 +45,35 @@ export function compareFull(book) {
   return {localCount:l.size,remoteCount:r.size,localDate:date(local.txs),remoteDate:date(remote.txs),
     localOnly:only(l,r),remoteOnly:only(r,l),changed,differences};
 }
+// Offer a merge only when the entire cloud change can be reproduced by
+// applying one new expense to the last common snapshot. Never infer a match
+// from a date and amount, or silently repeat a manual balance adjustment.
+export function previewExpenseMerge(book) {
+  if(!book.conflict || book.flight || book.bulkReview || book.opening ||
+     !Number.isSafeInteger(book.revision) || book.conflict.revision!==book.revision+1)return null;
+  const base=finance(book.base), remote=finance(book.conflict.ledger), local=finance(book.ledger);
+  const [tx]=remote.txs;
+  if(!tx || tx.type!=='expense' || tx.refunded || !(tx.amount>0) ||
+      remote.txs.length!==base.txs.length+1 || remote.txs.slice(1).some(t=>t.id===tx.id) ||
+      local.txs.some(t=>t.id===tx.id || (t.date===tx.date && t.type==='expense' && Number(t.amount)===Number(tx.amount))))return null;
+  const cents=n=>Math.round(Number(n)*100);
+  function apply(ledger) {
+    const a=ledger.accounts.find(row=>row.id===tx.accountId);
+    if(!a || (tx.tagId && !ledger.tags.some(row=>row.id===tx.tagId)))return null;
+    const next=cents(a.balance)-cents(tx.amount);
+    if(!Number.isSafeInteger(next))return null;
+    const change={name:a.name,before:a.balance,after:next/100};
+    a.balance=next/100;
+    ledger.txs.unshift(structuredClone(tx));
+    return change;
+  }
+  if(!apply(base)||!equal(base,remote))return null;
+  const merged=structuredClone(book.ledger);
+  const change=apply(merged);
+  if(!change)return null;
+  finance(merged);
+  return {tx,change,merged};
+}
 export async function exchangeFull({read,persist,pull,post}) {
   for (let pass=0; pass<5; pass++) {
     let book=read();

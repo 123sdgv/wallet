@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {initialFull,editFull,exchangeFull,compareFull,resolveFull} from '../phone/full-state.js';
+import {initialFull,editFull,exchangeFull,compareFull,previewExpenseMerge,resolveFull} from '../phone/full-state.js';
 
 const fixture=()=>({accounts:[{id:'a',balance:25}],settings:{safe:0},safeAlloc:{},tags:[],memos:[],plans:[],goals:[],txs:[],budgets:{},ui:{}});
 function pending() {
@@ -87,7 +87,7 @@ test('sync status distinguishes confirmed dates, pending edits, offline and expo
   store.set('wallet.pages.until','long');
   const buttons={resync:{},'export-current':{}};
   const ctx=vm.createContext({
-    KEY,editFull,exchangeFull,compareFull,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
+    KEY,editFull,exchangeFull,compareFull,previewExpenseMerge,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
     navigator:{onLine:true,locks:{request:(_,fn)=>fn()}},
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
     document:{getElementById:()=>null,addEventListener(){}},addEventListener(){},
@@ -148,7 +148,7 @@ test('stale conflict is refreshed before allowing a choice, and cancel keeps bot
   const buttons={resync:{},'use-cloud':{},'use-local':{}};
   let confirms=0,consent=false;
   const ctx=vm.createContext({
-    KEY,editFull,exchangeFull,compareFull,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
+    KEY,editFull,exchangeFull,compareFull,previewExpenseMerge,resolveFull,structuredClone,Blob,esc:String,today:()=>'2026-05-08',
     navigator:{onLine:true,locks:{request:(_,fn)=>fn()}},
     localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},
     document:{getElementById:()=>null,addEventListener(){}},addEventListener(){},
@@ -170,4 +170,42 @@ test('stale conflict is refreshed before allowing a choice, and cancel keeps bot
   assert.deepEqual(JSON.parse(store.get(KEY)),ledger);
   assert.deepEqual(JSON.parse(store.get('wallet.pages.before-sync')),remote);
   assert.equal(JSON.parse(store.get(meta)).conflict,null);
+});
+
+function conflict() {
+  const b={...initialFull(fixture),revision:7};
+  const remote=fixture();
+  remote.txs.push({id:'cloud',type:'expense',amount:2.45,accountId:'a',date:'2026-06-05',noBudget:false,refunded:false});
+  remote.accounts[0].balance=22.55;
+  b.ledger.txs.push({id:'local',type:'expense',amount:1,accountId:'a',date:'2026-06-06'});
+  b.ledger.accounts[0].balance=24;
+  b.conflict={revision:8,ledger:remote};
+  return b;
+}
+test('single cloud expense preview keeps local edits and does not mutate either side',()=>{
+  const b=conflict(),copy=structuredClone(b);
+  const p=previewExpenseMerge(b);
+  assert.deepEqual(b,copy);
+  assert.equal(p.change.before,24);
+  assert.equal(p.change.after,21.55);
+  assert.equal(p.merged.txs.length,2);
+  assert.deepEqual(p.merged.txs.map(t=>t.id).sort(),['cloud','local']);
+  const resolved=resolveFull(editFull(b,p.merged),true);
+  assert.equal(resolved.revision,8);
+  assert.equal(resolved.conflict,null);
+  assert.equal(resolved.dirty,true);
+  assert.equal(previewExpenseMerge(resolved),null);
+});
+test('do not propose merging a duplicate, unexpected balance, extra cloud edit or missing account',()=>{
+  for(const edit of [
+    b=>b.ledger.txs.push({...b.conflict.ledger.txs[0],id:'manual'}),
+    b=>b.ledger.txs[0].id='cloud',
+    b=>b.conflict.ledger.accounts[0].balance=20,
+    b=>b.conflict.ledger.memos.push({id:'m',text:'extra'}),
+    b=>b.ledger.accounts=[],
+    b=>b.conflict.revision++,
+    b=>b.bulkReview=true
+  ]){
+    const b=conflict();edit(b);assert.equal(previewExpenseMerge(b),null);
+  }
 });
