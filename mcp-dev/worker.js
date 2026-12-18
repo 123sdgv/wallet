@@ -127,7 +127,9 @@ async function route(request, env, ctx) {
       const metadata = await resource.fetch(new Request(canonical, { method: request.method, headers: request.headers }), env, ctx);
       if (formal && request.method === 'GET' && metadata.ok) {
         // Discovery lists available permissions. Each tool still enforces its own scopes.
-        return Response.json({ ...await metadata.json(), scopes_supported:[READ,FULL_READ,FULL_WRITE] }, {headers:metadata.headers});
+        // Advertise renewal on both discovery URLs. It is optional, never a
+        // prerequisite for access, and grants no additional ledger privileges.
+        return Response.json({ ...await metadata.json(), scopes_supported:[READ,FULL_READ,FULL_WRITE,'offline_access'] }, {headers:metadata.headers});
       }
       return metadata;
     }

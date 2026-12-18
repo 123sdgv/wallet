@@ -52,20 +52,27 @@ export async function finishDevice() {
   await session('put',{...grant,client:flow.client_id,deadline:null});
   localStorage.setItem('wallet.pages.until','long');
 }
-async function access() {
+async function access(rejected) {
   return navigator.locks.request('wallet.pages.token',async()=>{
     const saved=await session('get');
     if(!saved||(saved.deadline!=null && saved.deadline<=Date.now()))throw Error('请重新授权设备');
-    if(saved.until>Date.now()+30000)return saved.access;
+    if(saved.access!==rejected && saved.until>Date.now()+30000)return saved.access;
     const grant=await exchange({client_id:saved.client,grant_type:'refresh_token',refresh_token:saved.refresh});
     await session('put',{...saved,...grant});
     return grant.access;
   });
 }
 export async function phone(path,body) {
+  // A rejected token can still look valid on a device with a slow clock.
+  // Retry only a pre-handler 401, with the exact same operation and id.
+  const payload=body && JSON.stringify(body);
+  const send=token=>api('/mcp/phone/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body&&{'Content-Type':'application/json'})},body:payload});
   const token=await access();
-  const r=await api('/mcp/phone/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body)});
-  if(r.status===401)throw Error('设备授权已失效，请重新授权');
+  let r=await send(token);
+  if(r.status===401)r=await send(await access(token));
+  if(r.status===401)throw Error('本机授权验证失败，请稍后重试或重新授权');
+  if(r.status===429)throw Error('同步请求过于频繁，请稍等一分钟');
+  if(r.status===413)throw Error('上传超过服务限制，请先导出本机账本备份');
   if(!r.ok)throw Error('暂时无法连接 Wallet 服务');
   return r.json();
 }

@@ -244,7 +244,8 @@ async function showReconciliation() {
       line('记录数量', report.counts.accounts + ' 个账户，' + report.counts.txs + ' 笔流水，' + report.counts.goals + ' 个专项') +
       line('其他记录', report.counts.tags + ' 个标签，' + report.counts.budgets + ' 条预算周期记录，' + report.counts.plans + ' 个计划，' + report.counts.memos + ' 条备忘') +
       line('总资产', amount(report.assets_fen)) + line('安全余额', amount(report.safe_fen)) +
-      line('专项储蓄', amount(report.savings_fen)) + line('可安排资金', amount(report.free_fen)) +
+      line('专项储蓄', amount(report.savings_fen)) + line('本月预算预留', money(budgetReserve())) +
+      line('可安排资金', money(free())) +
       line('累计退款', amount(report.refund_fen)) +
       '<details><summary>迁移预览与数据范围</summary><p>拟迁移账户、流水及备注、标签、预算、计划、储蓄和资金备忘。本次仅在本机核对。正式迁移需要另行确认。</p></details>' +
       '<details><summary>各账户余额</summary>' + report.accounts.map(a => line(a.name, amount(a.balance_fen))).join('') + '</details>' +
