@@ -25,7 +25,8 @@ test('migration totals agree with the original Wallet and leave all source field
   vm.runInContext(await readFile(new URL('../../js/calc.js', import.meta.url), 'utf8'), local);
   const { ledger, report } = openingLedger(source);
   assert.deepEqual(report.issues, []);
-  for (const [name, expression] of [['assets_fen','totalAssets()'],['free_fen','free()'],['savings_fen','savings()']]) {
+  // The migration report compares balances before the current month's reserve.
+  for (const [name, expression] of [['assets_fen','totalAssets()'],['free_fen','freeBeforeBudget()'],['savings_fen','savings()']]) {
     assert.equal(report[name], Math.round(100*vm.runInContext(expression, local)));
   }
   assert.equal(report.accounts[0].balance_fen,8000);
