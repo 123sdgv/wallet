@@ -20,12 +20,25 @@ export async function enroll(env, untilRevoked = false) {
 export async function deadline(env, id) {
   return (await primary(env).prepare('SELECT expires_at FROM wallet_devices WHERE id=? AND (expires_at=? OR expires_at>?)').bind(id, UNTIL_REVOKED, now()).first())?.expires_at || 0;
 }
-export async function exchangePolicy({ props, env }, fingerprint) {
+export async function exchangePolicy({ props, env, grantType }, fingerprint, production = false) {
   if (!props?.device) return { refreshTokenTTL: 0 };
   const ends = await deadline(env, props.device);
   const remaining = ends === UNTIL_REVOKED ? Infinity : ends - now();
   if (!['phone','chatgpt'].includes(props.clientSurface) || props.generation !== await fingerprint(env.OWNER_KEY) || remaining < 60) {
     throw new OAuthError('invalid_grant', { description: 'Device authorization ended.' });
+  }
+  if (production && props.clientSurface === 'chatgpt' && grantType === 'refresh_token') {
+    // Concurrent KV rotations can both succeed while only one successor survives.
+    // Claim a short window atomically on the primary after all device checks.
+    const claim = await primary(env).prepare(`
+      INSERT INTO wallet_chat_refresh (device_id, retry_at) VALUES (?, unixepoch() + 5)
+      ON CONFLICT(device_id) DO UPDATE SET retry_at = excluded.retry_at
+      WHERE wallet_chat_refresh.retry_at <= unixepoch()
+      RETURNING retry_at`).bind(props.device).first();
+    if (!claim) throw new OAuthError('temporarily_unavailable', {
+      description: 'A refresh just started. Retry shortly.',
+      statusCode: 429, headers: { 'Retry-After': '5' },
+    });
   }
   return { accessTokenTTL: Math.min(900, remaining), ...(Number.isFinite(remaining) && { refreshTokenTTL: remaining }) };
 }

@@ -16,6 +16,10 @@ async function production(t) {
   t.after(()=>mf.dispose());
   const db=await mf.getD1Database('DB'), kv=await mf.getKVNamespace('OAUTH_KV');
   await db.prepare('CREATE TABLE wallet_devices(id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)').run();
+  const migration=await readFile(new URL('../migrations/001-chat-refresh.sql',import.meta.url),'utf8');
+  await db.prepare(migration).run();
+  // Advance the isolated guard without waiting for real time between test rotations.
+  const advance=()=>db.prepare('UPDATE wallet_chat_refresh SET retry_at=unixepoch()-1').run();
   const req=async(path,init)=>{const r=await mf.dispatchFetch(issuer+path,{redirect:'manual',...init}); assert.ok(r.status<500,path.split('?')[0]+' '+r.status); return r;};
   const post=(path,fields,headers={})=>req(path,{method:'POST',body:new URLSearchParams(fields).toString(),headers:{'Content-Type':'application/x-www-form-urlencoded',...headers}});
   async function register(phone) {
@@ -44,7 +48,7 @@ async function production(t) {
     }
     return {authorize,refresh,exchange};
   }
-  return {mf,kv,req,post,register,ownerKey};
+  return {mf,kv,req,post,register,ownerKey,advance,db};
 }
 
 test('production grants survive refresh, retain scopes and stop on revocation', async t => {
@@ -94,7 +98,7 @@ async function seed(mf) {
 }
 
 test('ChatGPT links sharing a client keep independent grants, scopes and revocation', async t => {
-  const {mf,kv,req,register}=await production(t);
+  const {mf,kv,req,register,advance}=await production(t);
   await seed(mf);
   const {authorize,refresh,exchange}=await register(false);
   const read='wallet:read wallet:ledger:read', write=read+' wallet:ledger:write';
@@ -144,6 +148,7 @@ test('ChatGPT links sharing a client keep independent grants, scopes and revocat
   assert.equal((await exchange({token:b.refresh_token,token_type_hint:'refresh_token'})).status,200);
   assert.equal((await call(b)).status,401);
   assert.equal((await (await refresh(b.refresh_token)).json()).error,'invalid_grant');
+  await advance();
   assert.equal((await overview(await renew(a))).revision,1);
   assert.equal((await postEntry(await renew(limited))).status,403);
 
@@ -168,4 +173,27 @@ test('ChatGPT links sharing a client keep independent grants, scopes and revocat
   assert.equal((await sync(device)).status,401);
   assert.equal((await (await phone.refresh(device.refresh_token)).json()).error,'invalid_grant');
   assert.equal((await overview(a)).revision,2);
+});
+
+test('duplicate ChatGPT refresh returns one rotation and one retryable error', async t => {
+  const {register,post,ownerKey,db,advance}=await production(t);
+  const {authorize,refresh}=await register(false);
+  const original=await authorize('wallet:read wallet:ledger:read');
+  const responses=await Promise.all([refresh(original.refresh_token),refresh(original.refresh_token)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,429]);
+  const busy=responses.find(r=>r.status===429);
+  assert.equal((await busy.json()).error,'temporarily_unavailable');
+  assert.equal(busy.headers.get('Retry-After'),'5');
+  const winner=await responses.find(r=>r.ok).json();
+  assert.ok(winner.refresh_token && winner.refresh_token!==original.refresh_token);
+  await advance();
+  const next=await refresh(winner.refresh_token);
+  assert.equal(next.status,200);
+  const latest=await next.json();
+  assert.equal(latest.expires_in,900);
+  assert.equal(latest.resource,issuer+'/mcp');
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM wallet_chat_refresh').first()).n,1);
+  assert.equal((await post('/devices',{action:'revoke',owner_key:ownerKey},{Origin:issuer})).status,200);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM wallet_chat_refresh').first()).n,0);
+  assert.equal((await (await refresh(latest.refresh_token)).json()).error,'invalid_grant');
 });

@@ -21,7 +21,7 @@ export function makeAuthorizationServer(issuer, businessEnabled = false) {
     issuer, resources: [issuer + '/mcp'], scopesSupported: issuer===productionIssuer ? [READ,FULL_READ,FULL_WRITE,DEVICE_SYNC,OFFLINE] : businessEnabled ? [...scopes, FULL_READ, FULL_WRITE, DEVICE_SYNC] : scopes,
     clientRegistrationEndpoint: '/oauth/register', clientRegistrationTTL: issuer === productionIssuer ? 365 * 86400 : DEVICE_SECONDS + 86400,
     accessTokenTTL: 900, refreshTokenTTL: issuer === productionIssuer ? undefined : 0,
-    tokenExchangeCallback: options => exchangePolicy(options, fingerprint),
+    tokenExchangeCallback: options => exchangePolicy(options, fingerprint, issuer === productionIssuer),
     clientRegistrationCallback({ clientMetadata: client }) {
       if (!Array.isArray(client.redirect_uris) || client.redirect_uris.length !== 1
           || ![redirectUri, ...(issuer===productionIssuer ? [] : [phoneRedirect(issuer)]), ...(businessEnabled ? [fullCallback(issuer)] : [])].includes(client.redirect_uris[0])) {

@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS wallet_chat_refresh (
+  device_id TEXT PRIMARY KEY NOT NULL REFERENCES wallet_devices(id) ON DELETE CASCADE,
+  retry_at INTEGER NOT NULL
+) STRICT;
