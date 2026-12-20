@@ -63,6 +63,7 @@ export async function consent(request, env, oauth) {
 <form method="post" action="/authorize">
 <input type="hidden" name="handle" value="${escapeHtml(handle)}">
 <label>${formal?"正式":"测试"}账本所有者密钥 <input type="password" name="owner_key" autocomplete="off" maxlength="64" required></label>
+${formal && !phone ? '<p>本次授权会保留其他 ChatGPT 连接已有的权限。如需撤销全部旧授权，请先在设备授权管理中操作。</p>' : ''}
 ${formal ? '<input type="hidden" name="remember" value="long"><p>此次授权长期有效，访问凭证自动续期。可在 <a href="/devices">设备授权管理</a> 撤销，手机也可在 Wallet 的「我的 → 账本同步」撤销本机授权。</p>' : phone ? '<p><label><input type="checkbox" name="remember" value="30" checked>记住这台设备 30 天</label>，可在 Wallet 的「我的」里撤销。</p>' : ''}
 <p><button name="decision" value="approve">允许本次权限</button> <button name="decision" value="deny" formnovalidate>拒绝</button></p></form></html>`;
     return new Response(page, { headers });
@@ -89,6 +90,9 @@ ${formal ? '<input type="hidden" name="remember" value="long"><p>此次授权长
   const device = (persistent || (phone && form.get('remember') === '30') || (!phone && env.ISSUER===productionIssuer)) ? await enroll(env, persistent) : null;
   const { redirectTo } = await oauth.completeAuthorization({
     request: approved.request, userId: OWNER, scope: approved.request.scope,
+    // Multiple ChatGPT connections share a registered client and resource.
+    // Replacing its grants on consent would sign out the other connections.
+    revokeExistingGrants: !(env.ISSUER === productionIssuer && approved.request.redirectUri === redirectUri),
     metadata: {}, props: { generation: await fingerprint(env.OWNER_KEY), clientSurface: phone ? 'phone' : 'chatgpt', ...(full && {full:true}), ...(device && {device}) },
   });
   approved.headers.set('Location', redirectTo);
